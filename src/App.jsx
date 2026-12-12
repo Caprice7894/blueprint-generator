@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -28,10 +35,14 @@ import {
 } from './blueprint/utils'
 import Inspector from './components/Inspector'
 import ImportDialog from './components/ImportDialog'
+import ShareDialog from './components/ShareDialog'
 import Sidebar from './components/Sidebar'
 import YamlPanel from './components/YamlPanel'
 import FloatingEdge from './components/FloatingEdge'
+import RemoteCursors from './components/RemoteCursors'
 import { ControllerNode, ModelNode } from './components/nodes'
+import { useCollab } from './collab/useCollab'
+import { applyRemoteNodes, mergeWorkspace } from './collab/workspace'
 import {
   AlertIcon,
   BoltIcon,
@@ -42,6 +53,7 @@ import {
   DownloadIcon,
   InfoIcon,
   LogoIcon,
+  ShareIcon,
   SlidersIcon,
   UploadIcon,
 } from './components/icons'
@@ -76,7 +88,10 @@ function Studio() {
   const [selectedEdgeId, setSelectedEdgeId] = useState(null)
   const [copied, setCopied] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [inviteCode, setInviteCode] = useState('')
   const canvasRef = useRef(null)
+  const workspaceRef = useRef({ nodes, projectName })
   const { screenToFlowPosition, fitView } = useReactFlow()
 
   const selectedNode = useMemo(() => nodes.find((node) => node.selected) || null, [nodes])
@@ -90,6 +105,49 @@ function Studio() {
     () => nodes.filter((node) => node.type === 'controller').length,
     [nodes],
   )
+
+  useLayoutEffect(() => {
+    workspaceRef.current = { nodes, projectName }
+  }, [nodes, projectName])
+
+  const applyRemoteWorkspace = useCallback(
+    (payload) => {
+      if (payload.mode === 'replace') {
+        setNodes((current) => applyRemoteNodes(current, payload.workspace.nodes))
+        setProjectName(payload.workspace.projectName)
+        return
+      }
+
+      if (payload.mode === 'merge') {
+        const merged = mergeWorkspace(workspaceRef.current, payload.base, payload.incoming)
+        setNodes((current) => applyRemoteNodes(current, merged.nodes))
+        setProjectName(merged.projectName)
+      }
+    },
+    [setNodes],
+  )
+
+  const collab = useCollab({
+    nodes,
+    projectName,
+    onRemoteWorkspace: applyRemoteWorkspace,
+  })
+
+  useEffect(() => {
+    const readInvite = () => {
+      const hash = window.location.hash.replace(/^#/, '')
+      if (!hash) return
+      const params = new URLSearchParams(hash)
+      const code = params.get('join')
+      if (!code) return
+      setInviteCode(code)
+      setShareOpen(true)
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    }
+    readInvite()
+    window.addEventListener('hashchange', readInvite)
+    return () => window.removeEventListener('hashchange', readInvite)
+  }, [])
 
   useEffect(() => {
     try {
@@ -258,6 +316,11 @@ function Studio() {
     setNodes([])
     setSelectedEdgeId(null)
   }, [nodes.length, setNodes])
+
+  const closeShare = useCallback(() => {
+    setShareOpen(false)
+    setInviteCode('')
+  }, [])
 
   const applyImport = useCallback(
     (result) => {
@@ -456,6 +519,18 @@ function Studio() {
 
         <button
           type="button"
+          className={`btn btn--ghost topbar__share${collab.connectedCount ? ' is-live' : ''}`}
+          onClick={() => setShareOpen(true)}
+        >
+          <ShareIcon size={14} />
+          Share
+          {collab.connectedCount > 0 && (
+            <span className="topbar__presence">{collab.connectedCount + 1}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
           className="btn btn--ghost topbar__import"
           onClick={() => setImportOpen(true)}
         >
@@ -505,7 +580,21 @@ function Studio() {
           onClear={clearCanvas}
         />
 
-        <main className="canvas" ref={canvasRef}>
+        <main
+          className="canvas"
+          ref={canvasRef}
+          onPointerMove={(event) => {
+            if (!collab.role) return
+            const point = screenToFlowPosition({
+              x: event.clientX,
+              y: event.clientY,
+            })
+            collab.sendCursor(point.x, point.y, true)
+          }}
+          onPointerLeave={() => {
+            if (collab.role) collab.sendCursor(0, 0, false)
+          }}
+        >
           {nodes.length === 0 && (
             <div className="canvas-empty">
               <span className="canvas-empty__icon">
@@ -571,6 +660,7 @@ function Studio() {
               nodeStrokeWidth={2}
               maskColor="rgba(4, 8, 17, 0.72)"
             />
+            <RemoteCursors cursors={collab.cursors} />
           </ReactFlow>
         </main>
 
@@ -624,6 +714,16 @@ function Studio() {
 
       {importOpen && (
         <ImportDialog onClose={() => setImportOpen(false)} onImport={applyImport} />
+      )}
+
+      {shareOpen && (
+        <ShareDialog
+          open
+          onClose={closeShare}
+          collab={collab}
+          initialCode={inviteCode}
+          nodeCount={nodes.length}
+        />
       )}
     </div>
   )

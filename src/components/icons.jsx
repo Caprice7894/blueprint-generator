@@ -198,3 +198,33 @@ export function RouteIcon(props) {
     </Svg>
   )
 }
+
+export function ShareIcon(props) {
+  return (
+    <Svg {...props}>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+    </Svg>
+  )
+}
+
+export function UsersIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+    </Svg>
+  )
+}
+
+export function WifiIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M5 12.55a11 11 0 0 1 14 0M8.5 16.03a6 6 0 0 1 7 0M2 8.82a16 16 0 0 1 20 0" />
+      <path d="M12 20h.01" />
+    </Svg>
+  )
+}
