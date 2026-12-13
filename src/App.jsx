@@ -22,6 +22,7 @@ import {
 } from './blueprint/constants'
 import { canConnect, buildEdges } from './blueprint/flow'
 import { collectIssues, generateYaml, summarizeIssues } from './blueprint/generator'
+import { writeDraftHandle } from './blueprint/fileSystem'
 import { apiTemplate, blankWorkspace, blogTemplate } from './blueprint/templates'
 import {
   createColumn,
@@ -53,6 +54,7 @@ import {
   DownloadIcon,
   InfoIcon,
   LogoIcon,
+  SaveIcon,
   ShareIcon,
   SlidersIcon,
   UploadIcon,
@@ -90,13 +92,21 @@ function Studio() {
   const [importOpen, setImportOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [inviteCode, setInviteCode] = useState('')
+  const [fileName, setFileName] = useState('')
+  const [fileStatus, setFileStatus] = useState('idle')
+  const [fileError, setFileError] = useState('')
+  const [savedAt, setSavedAt] = useState(null)
   const canvasRef = useRef(null)
   const workspaceRef = useRef({ nodes, projectName })
+  const fileHandleRef = useRef(null)
+  const lastSavedYamlRef = useRef('')
+  const saveQueueRef = useRef(Promise.resolve())
   const { screenToFlowPosition, fitView } = useReactFlow()
 
   const selectedNode = useMemo(() => nodes.find((node) => node.selected) || null, [nodes])
   const edges = useMemo(() => buildEdges(nodes, selectedEdgeId), [nodes, selectedEdgeId])
   const yaml = useMemo(() => generateYaml(nodes, projectName), [nodes, projectName])
+  const yamlRef = useRef(yaml)
   const issues = useMemo(() => collectIssues(nodes), [nodes])
   const summary = useMemo(() => summarizeIssues(issues), [issues])
   const lineCount = useMemo(() => yaml.trimEnd().split('\n').length, [yaml])
@@ -108,7 +118,61 @@ function Studio() {
 
   useLayoutEffect(() => {
     workspaceRef.current = { nodes, projectName }
-  }, [nodes, projectName])
+    yamlRef.current = yaml
+  }, [nodes, projectName, yaml])
+
+  const saveBoundFile = useCallback((force = false) => {
+    const handle = fileHandleRef.current
+    if (!handle) return Promise.resolve(false)
+
+    const text = yamlRef.current
+    const run = async () => {
+      if (fileHandleRef.current !== handle) return false
+      if (!force && text === lastSavedYamlRef.current) return true
+
+      setFileStatus('saving')
+      setFileError('')
+      try {
+        await writeDraftHandle(handle, text)
+        lastSavedYamlRef.current = text
+        setSavedAt(Date.now())
+        setFileStatus('saved')
+        return true
+      } catch (cause) {
+        setFileStatus('error')
+        setFileError(cause?.message || 'Could not save the file.')
+        return false
+      }
+    }
+
+    const task = saveQueueRef.current.then(run, run)
+    saveQueueRef.current = task.catch(() => {})
+    return task
+  }, [])
+
+  useEffect(() => {
+    if (!fileHandleRef.current) return undefined
+    if (yaml === lastSavedYamlRef.current) return undefined
+    const timer = window.setTimeout(() => saveBoundFile(), 650)
+    return () => window.clearTimeout(timer)
+  }, [saveBoundFile, yaml])
+
+  useEffect(() => {
+    const flush = () => {
+      if (!fileHandleRef.current) return
+      if (yamlRef.current === lastSavedYamlRef.current) return
+      saveBoundFile()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [saveBoundFile])
 
   const applyRemoteWorkspace = useCallback(
     (payload) => {
@@ -323,7 +387,7 @@ function Studio() {
   }, [])
 
   const applyImport = useCallback(
-    (result) => {
+    (result, file = null) => {
       if (
         nodes.length &&
         !window.confirm('Replace the current canvas with this imported draft?')
@@ -331,14 +395,35 @@ function Studio() {
         return
       }
 
+      const nextProjectName = result.projectName || projectName
       setNodes(result.nodes)
       if (result.projectName) setProjectName(result.projectName)
       setSelectedEdgeId(null)
       setPanelTab('inspector')
       setImportOpen(false)
+
+      yamlRef.current = generateYaml(result.nodes, nextProjectName)
+      if (file?.handle) {
+        fileHandleRef.current = file.handle
+        // Opening a file should not rewrite it: only real edits are persisted.
+        // Clicking the file chip forces a save (which also adds layout metadata).
+        lastSavedYamlRef.current = yamlRef.current
+        setFileName(file.name || file.handle.name || 'draft.yaml')
+        setFileStatus('saved')
+        setFileError('')
+        setSavedAt(null)
+      } else {
+        fileHandleRef.current = null
+        lastSavedYamlRef.current = ''
+        setFileName('')
+        setFileStatus('idle')
+        setFileError('')
+        setSavedAt(null)
+      }
+
       window.setTimeout(() => fitView({ padding: 0.2, duration: 350 }), 80)
     },
-    [fitView, nodes.length, setNodes],
+    [fitView, nodes.length, projectName, setNodes],
   )
 
   const handleConnect = useCallback(
@@ -482,6 +567,14 @@ function Studio() {
       : summary.warnings > 0
         ? `${summary.warnings} warning${summary.warnings === 1 ? '' : 's'}`
         : 'Valid draft'
+  const fileStateLabel =
+    fileStatus === 'saving' ? 'Saving…' : fileStatus === 'error' ? 'Save failed' : 'Saved'
+  const fileTitle =
+    fileStatus === 'error'
+      ? `${fileError || 'Could not save the file.'} Click to try again.`
+      : savedAt
+        ? `Saved to ${fileName} at ${new Date(savedAt).toLocaleTimeString()} — click to save now`
+        : `Linked to ${fileName} — click to save now`
 
   return (
     <div className="app-shell">
@@ -537,6 +630,20 @@ function Studio() {
           <UploadIcon size={14} />
           Import
         </button>
+
+        {fileName && (
+          <button
+            type="button"
+            className={`file-chip is-${fileStatus}`}
+            onClick={() => saveBoundFile(true)}
+            title={fileTitle}
+            aria-label={`${fileStateLabel} to ${fileName}. Click to save now.`}
+          >
+            {fileStatus === 'error' ? <AlertIcon size={13} /> : <SaveIcon size={13} />}
+            <span className="file-chip__name">{fileName}</span>
+            <span className="file-chip__state">{fileStateLabel}</span>
+          </button>
+        )}
 
         <button
           type="button"

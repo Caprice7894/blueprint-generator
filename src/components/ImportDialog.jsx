@@ -1,5 +1,11 @@
 import { useRef, useState } from 'react'
 import { importDraft } from '../blueprint/importer'
+import {
+  isAbortError,
+  openDraftFile,
+  readDroppedFile,
+  supportsFileSystemAccess,
+} from '../blueprint/fileSystem'
 import { AlertIcon, CheckIcon, InfoIcon, UploadIcon, XIcon } from './icons'
 
 const EXAMPLE = `models:
@@ -18,29 +24,54 @@ seeders: Post`
 export default function ImportDialog({ onClose, onImport }) {
   const [text, setText] = useState('')
   const [fileName, setFileName] = useState('')
+  const [fileHandle, setFileHandle] = useState(null)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(null)
   const [dragging, setDragging] = useState(false)
   const fileInputRef = useRef(null)
+
+  const loadFile = (file) => {
+    setError('')
+    setPending(null)
+    setText(file.text)
+    setFileName(file.name)
+    setFileHandle(file.handle || null)
+  }
 
   const readFile = async (file) => {
     if (!file) return
     setError('')
     setPending(null)
     try {
-      const content = await file.text()
-      setText(content)
-      setFileName(file.name)
+      loadFile({ name: file.name, text: await file.text(), handle: null })
     } catch {
       setError(`Could not read ${file.name}.`)
     }
   }
 
-  const handleDrop = (event) => {
+  const chooseFile = async () => {
+    if (!supportsFileSystemAccess()) {
+      fileInputRef.current?.click()
+      return
+    }
+
+    try {
+      const picked = await openDraftFile()
+      if (picked) loadFile(picked)
+    } catch (cause) {
+      if (!isAbortError(cause)) setError('Could not open that file.')
+    }
+  }
+
+  const handleDrop = async (event) => {
     event.preventDefault()
     setDragging(false)
-    const file = event.dataTransfer.files?.[0]
-    if (file) readFile(file)
+    try {
+      const dropped = await readDroppedFile(event.dataTransfer)
+      if (dropped) loadFile(dropped)
+    } catch {
+      setError('Could not read the dropped file.')
+    }
   }
 
   const parse = () => {
@@ -49,13 +80,19 @@ export default function ImportDialog({ onClose, onImport }) {
     try {
       const result = importDraft(text)
       if (result.warnings.length) setPending(result)
-      else onImport(result)
+      else onImport(result, { handle: fileHandle, name: fileName })
     } catch (parseError) {
       setError(parseError.message)
     }
   }
 
+  const accept = () => {
+    if (!pending) return
+    onImport(pending, { handle: fileHandle, name: fileName })
+  }
+
   const warnings = pending?.warnings || []
+  const linked = Boolean(fileHandle)
 
   return (
     <div
@@ -79,7 +116,7 @@ export default function ImportDialog({ onClose, onImport }) {
           </span>
           <div className="import-dialog__title">
             <h2 id="import-title">Import draft.yaml</h2>
-            <p>Paste a Blueprint draft or choose a file from disk.</p>
+            <p>Paste a Blueprint draft or open a file from disk.</p>
           </div>
           <button
             type="button"
@@ -93,12 +130,12 @@ export default function ImportDialog({ onClose, onImport }) {
         </div>
 
         <div
-          className={`import-drop${dragging ? ' is-dragging' : ''}`}
+          className={`import-drop${dragging ? ' is-dragging' : ''}${linked ? ' is-linked' : ''}`}
           role="button"
           tabIndex={0}
-          onClick={() => fileInputRef.current?.click()}
+          onClick={chooseFile}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') fileInputRef.current?.click()
+            if (event.key === 'Enter' || event.key === ' ') chooseFile()
           }}
           onDragOver={(event) => {
             event.preventDefault()
@@ -109,7 +146,11 @@ export default function ImportDialog({ onClose, onImport }) {
         >
           <UploadIcon size={18} />
           <span>
-            {fileName ? (
+            {linked ? (
+              <>
+                Linked to <strong>{fileName}</strong> · edits save back to this file
+              </>
+            ) : fileName ? (
               <>
                 Loaded <strong>{fileName}</strong>
               </>
@@ -166,7 +207,9 @@ export default function ImportDialog({ onClose, onImport }) {
         <div className="import-dialog__foot">
           <span className="import-dialog__hint">
             <CheckIcon size={12} />
-            Supports models, controllers and seeders
+            {supportsFileSystemAccess()
+              ? 'Open a file to keep it in sync automatically'
+              : 'Supports models, controllers and seeders'}
           </span>
           <button type="button" className="btn btn--ghost" onClick={onClose}>
             Cancel
@@ -175,7 +218,7 @@ export default function ImportDialog({ onClose, onImport }) {
             type="button"
             className="btn btn--primary"
             disabled={!text.trim()}
-            onClick={pending ? () => onImport(pending) : parse}
+            onClick={pending ? accept : parse}
           >
             {pending ? 'Import anyway' : 'Import draft'}
           </button>

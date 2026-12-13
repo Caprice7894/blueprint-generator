@@ -19,11 +19,33 @@ Build a production bundle with `npm run build` and preview it with `npm run prev
 - **Relationships** — `belongsTo`, `hasOne`, `hasMany`, `belongsToMany`, morph variants and through relationships. Dragging between two models adds a `belongsTo`; reference syntax such as `User:author`, `Tag:&PostTag` and `Owner:Car` is supported.
 - **Controllers** — web resources, API resources, invokable controllers and custom methods. Pick a subset of resource actions, override generated statements, and attach policies, a parent model, nested store relation or custom meta.
 - **Statements** — `query`, `render`, `inertia`, `redirect`, `respond`, `validate`, `find`, `save`, `update`, `delete`, `flash`, `store`, `resource`, `dispatch`, `fire`, `send` and `notify`, including the repeatable dispatch/fire/send/notify statements.
-- **Import** — drop a `draft.yaml` or paste it. The importer understands Blueprint shorthands, columns, relationships, `meta`, resource subsets, statements and seeders, and warns about constructs the editor does not model.
-- **Export** — live syntax-highlighted `draft.yaml` preview, validation warnings, one-click copy and download.
+- **Import** — drop a `draft.yaml` or paste it. The importer understands Blueprint shorthands, columns, relationships, `meta`, resource subsets, statements and seeders, and warns about constructs the editor does not model. In Chromium browsers an opened file stays linked and saves back to disk automatically.
+- **Export** — live syntax-highlighted `draft.yaml` preview, validation warnings, one-click copy and download. The exported file also carries the canvas layout so it can be reopened with the same node positions.
 - **Live collaboration** — host a session directly from the browser. Guests join with an invite code or QR code, see each other's cursors, and edit the same canvas in real time.
 
 The canvas autosaves to `localStorage` under `blueprint-studio:workspace:v1`. Starter templates include a Blog CRUD project, an inventory API and a blank canvas.
+
+## Open and save local files
+
+Click **Import** and choose a `.yaml` file. On Chromium browsers (Chrome/Edge) the app keeps a writable handle to that file:
+
+- Every canvas edit, rename or node move is written back to the same file after a short debounce.
+- Opening a file does not rewrite it. The first real edit writes the normalized draft, and clicking the chip also forces a save (useful to embed layout metadata right away).
+- The top bar shows a `draft.yaml · Saved` chip. It turns to **Saving…** while writing, and clicking it forces an immediate save.
+- Importing by pasting, or using a browser without the File System Access API, keeps the file read-only; use **Download** to export changes.
+- Firefox and Safari do not support writable file handles, so they fall back to the regular upload/download flow.
+- The handle lasts for the browser session. After reloading the page, open the file again to resume syncing.
+
+Exported drafts include a comment block like this:
+
+```yaml
+# Blueprint Studio canvas layout (safe to keep; Blueprint ignores comments).
+# @blueprint-studio-layout v1
+# eyJ2IjoxLCJwb3NpdGlvbnMiOnsibW9kZWw6UG9zdCI6WzYwLDQwXX19
+# @blueprint-studio-layout-end
+```
+
+Blueprint ignores YAML comments, so the draft stays valid. Blueprint Studio reads the block to restore every node's coordinates when the file is imported again. Copying the YAML into your Laravel project is safe; keep the block if you want to reopen the layout later.
 
 ## Collaborate without a server
 
@@ -97,6 +119,8 @@ src/
     templates.js   Blog / API / blank starter workspaces
     generator.js   draft.yaml serialiser and validation checks
     importer.js    draft.yaml parser with warnings for unmodeled parts
+    fileSystem.js  Writable file handles and import/auto-save helpers
+    layout.js      Canvas coordinates encoded as YAML comments
     flow.js        Canvas node/edge derivation
   collab/
     signaling.js   Manual WebRTC offer/answer codes (deflate + base64url)

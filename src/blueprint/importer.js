@@ -16,6 +16,7 @@ import {
   uid,
   upperFirst,
 } from './utils'
+import { applyLayout, readLayout } from './layout'
 
 const MODEL_SPECIAL_KEYS = new Set([
   'id',
@@ -694,9 +695,11 @@ export function importDraft(content) {
   }
 
   const projectName = readProjectName(content)
+  const layout = readLayout(content)
+  if (layout?.error) warnings.push(layout.error)
 
   return {
-    nodes,
+    nodes: applyLayout(nodes, layout?.positions),
     warnings,
     projectName: projectName ? upperFirst(projectName) : null,
   }

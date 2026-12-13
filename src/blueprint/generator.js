@@ -6,6 +6,7 @@ import {
   WEB_ACTIONS,
 } from './constants'
 import { controllerModelName, referenceModelName } from './utils'
+import { encodeLayout } from './layout'
 
 const KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_./\\-]*$/
 const RESERVED_WORDS = /^(true|false|null|yes|no|on|off|~|y|n)$/i
@@ -331,6 +332,9 @@ export function generateYaml(nodes, projectName = '') {
   if (seeders.length) {
     lines.push('', `seeders: ${yamlPlain(seeders.join(', '))}`)
   }
+
+  const layout = encodeLayout(nodes)
+  if (layout) lines.push('', layout)
 
   return `${lines.join('\n')}\n`
 }
