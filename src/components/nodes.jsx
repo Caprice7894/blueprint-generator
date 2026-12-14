@@ -20,7 +20,7 @@ function primaryKeyTag(value) {
 export function ModelNode({ data, selected }) {
   const columns = data.columns || []
   const relationships = data.relationships || []
-  const shownColumns = columns.slice(0, 6)
+  const shownColumns = columns.slice(0, columns.length)
   const hiddenCount = columns.length - shownColumns.length
 
   return (
