@@ -1,0 +1,26 @@
+[package]
+name = "blueprint-studio"
+version = "0.1.0"
+description = "Visual editor for Laravel Blueprint draft.yaml files"
+authors = ["Blueprint Studio"]
+edition = "2021"
+rust-version = "1.94"
+
+[lib]
+name = "blueprint_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+futures-util = { version = "0.3", features = ["sink"] }
+local-ip-address = "0.6"
+tokio = { version = "1", features = ["net", "sync", "time", "io-util"] }
+tokio-tungstenite = "0.30"
+uuid = { version = "1", features = ["v4"] }
