@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'react-qr-code'
 import {
+  confirmAction,
+  copyText,
+  isTauri,
+  supportsWebRTC,
+  WEBRTC_UNAVAILABLE_MESSAGE,
+} from '../platform'
+import { LAN_HTTPS_MESSAGE, lanJoinSupported } from '../collab/lan'
+import {
   AlertIcon,
   CheckIcon,
   CopyIcon,
@@ -20,18 +28,14 @@ function initials(name = '') {
     .join('')
 }
 
-function copyFallback(text) {
-  const area = document.createElement('textarea')
-  area.value = text
-  area.style.position = 'fixed'
-  area.style.opacity = '0'
-  document.body.appendChild(area)
-  area.select()
-  document.execCommand('copy')
-  area.remove()
-}
-
-export default function ShareDialog({ open, onClose, collab, initialCode = '', nodeCount = 0 }) {
+export default function ShareDialog({
+  open,
+  onClose,
+  collab,
+  initialCode = '',
+  initialLanCode = '',
+  nodeCount = 0,
+}) {
   const {
     self,
     role,
@@ -41,18 +45,26 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
     answerCode,
     peers,
     connectedCount,
+    transport,
+    lanHost,
     startHost,
+    startHostOnLan,
     createHostOffer,
     acceptAnswer,
     joinWithOffer,
+    joinOnLan,
     leave,
     updateSelf,
     clearError,
   } = collab
 
-  const [joinCode, setJoinCode] = useState(initialCode)
+  const [joinCode, setJoinCode] = useState(initialLanCode)
+  const [webrtcCode, setWebrtcCode] = useState(initialCode)
   const [answer, setAnswer] = useState('')
   const [copied, setCopied] = useState('')
+  const lanMode = isTauri()
+  const webrtcSupported = supportsWebRTC()
+  const lanJoin = lanJoinSupported()
 
   useEffect(() => {
     if (!open) return undefined
@@ -65,6 +77,9 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
 
   const inviteLink = useMemo(() => {
     if (!offerCode) return ''
+    // Desktop builds have no public origin to link to, so the QR/code carries
+    // the invite itself and collaborators exchange it manually.
+    if (isTauri()) return offerCode
     const base = `${window.location.origin}${window.location.pathname}`
     return `${base}#join=${encodeURIComponent(offerCode)}`
   }, [offerCode])
@@ -73,11 +88,7 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
 
   const copy = async (text, key) => {
     if (!text) return
-    try {
-      await navigator.clipboard.writeText(text)
-    } catch {
-      copyFallback(text)
-    }
+    await copyText(text)
     setCopied(key)
     window.setTimeout(() => setCopied(''), 1600)
   }
@@ -91,23 +102,50 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
     if (trimmed !== self.name) updateSelf({ name: trimmed })
   }
 
-  const join = async () => {
+  const confirmReplace = async () => {
     clearError()
     if (
       nodeCount > 0 &&
-      !window.confirm(
-        "Joining will replace your current canvas with the host's. Continue?",
-      )
+      !(await confirmAction("Joining will replace your current canvas with the host's. Continue?"))
     ) {
-      return
+      return false
     }
-    await joinWithOffer(joinCode)
+    return true
+  }
+
+  const joinLan = async () => {
+    if (await confirmReplace()) await joinOnLan(joinCode)
+  }
+
+  const joinWebrtc = async () => {
+    if (await confirmReplace()) await joinWithOffer(webrtcCode)
   }
 
   const isHost = role === 'host'
   const isGuest = role === 'guest'
   const busy = status === 'creating' || status === 'host-connecting'
   const hostEnded = status === 'disconnected'
+  const lanUrls = lanHost?.urls || []
+  const browserUrls = lanHost?.browserUrls || []
+  const browserReady = lanHost?.browserReady !== false
+  const browserInvite = browserUrls[0] || ''
+  const lanInvite = lanUrls[0] || ''
+  const shareInvite = browserInvite || lanInvite
+  const alternateInvites = [
+    ...browserUrls.slice(1).map((url) => ({ url, kind: 'browser' })),
+    ...lanUrls.slice(1).map((url) => ({ url, kind: 'app' })),
+  ]
+  const lanTransport = transport === 'lan'
+  const guestStatus =
+    status === 'connected'
+      ? 'Connected'
+      : status === 'disconnected'
+        ? 'Connection lost'
+        : status === 'error'
+          ? 'Could not connect'
+          : lanTransport
+            ? 'Connecting to the host'
+            : 'Waiting for the host'
 
   return (
     <div
@@ -128,7 +166,7 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
           </span>
           <div className="share-dialog__title">
             <h2 id="share-title">Collaborate live</h2>
-            <p>Direct peer-to-peer canvas sharing. No account, no server.</p>
+            <p>Share the canvas over your network or with a direct peer connection.</p>
           </div>
           <button
             type="button"
@@ -165,6 +203,13 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
             </div>
           )}
 
+          {!lanMode && !webrtcSupported && (
+            <div className="share-notice" role="status">
+              <AlertIcon size={13} />
+              <span>{WEBRTC_UNAVAILABLE_MESSAGE}</span>
+            </div>
+          )}
+
           {!role && (
             <div className="share-choices">
               <div className="share-choice">
@@ -174,12 +219,51 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
                   </span>
                   <div>
                     <strong>Host a session</strong>
-                    <p>Create an invite code. You keep the source of truth.</p>
+                    <p>
+                      {lanMode
+                        ? 'Open a WebSocket relay and serve the app to browser guests on this machine. You keep the source of truth.'
+                        : 'Browser hosting uses WebRTC invite codes.'}
+                    </p>
                   </div>
                 </div>
-                <button type="button" className="btn btn--primary btn--full" onClick={startHost}>
-                  Start hosting
-                </button>
+
+                {lanMode ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--full"
+                      disabled={busy}
+                      onClick={startHostOnLan}
+                    >
+                      Start LAN hosting
+                    </button>
+                    {webrtcSupported && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--full"
+                        disabled={busy}
+                        onClick={startHost}
+                      >
+                        Use WebRTC instead
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--full"
+                      disabled={!webrtcSupported || busy}
+                      onClick={startHost}
+                    >
+                      Start hosting
+                    </button>
+                    <p className="share-hint">
+                      LAN hosting runs in the desktop app. From a browser you can still join a
+                      LAN session below.
+                    </p>
+                  </>
+                )}
               </div>
 
               <div className="share-choice">
@@ -188,25 +272,55 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
                     <UsersIcon size={15} />
                   </span>
                   <div>
-                    <strong>Join a session</strong>
-                    <p>Paste the invite code the host sent you.</p>
+                    <strong>Join a LAN session</strong>
+                    <p>Paste the address or open the browser link the host shared.</p>
                   </div>
                 </div>
                 <textarea
                   className="share-code-input"
-                  rows={3}
+                  rows={2}
                   value={joinCode}
-                  placeholder="Paste the host's BP1… invite code"
+                  placeholder="ws://192.168.1.20:41234/?token=…"
                   onChange={(event) => setJoinCode(event.target.value)}
                 />
                 <button
                   type="button"
                   className="btn btn--ghost btn--full"
-                  disabled={!joinCode.trim() || busy}
-                  onClick={join}
+                  disabled={!lanJoin || !joinCode.trim() || busy}
+                  onClick={joinLan}
                 >
-                  Create answer code
+                  {busy ? 'Connecting…' : 'Join LAN session'}
                 </button>
+                {!lanJoin && <p className="share-hint">{LAN_HTTPS_MESSAGE}</p>}
+                {lanJoin && !initialLanCode && (
+                  <p className="share-hint">
+                    The host&apos;s <code>http://</code> link opens this app with the address
+                    already filled in.
+                  </p>
+                )}
+
+                {webrtcSupported && (
+                  <>
+                    <div className="share-divider">
+                      <span>or use a WebRTC invite</span>
+                    </div>
+                    <textarea
+                      className="share-code-input"
+                      rows={2}
+                      value={webrtcCode}
+                      placeholder="Paste the host's BP1… invite code"
+                      onChange={(event) => setWebrtcCode(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--full"
+                      disabled={!webrtcCode.trim() || busy}
+                      onClick={joinWebrtc}
+                    >
+                      {busy ? 'Working…' : 'Create answer code'}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -218,9 +332,17 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
                 <strong>
                   {connectedCount
                     ? `${connectedCount} collaborator${connectedCount === 1 ? '' : 's'} connected`
-                    : 'Hosting · waiting for a collaborator'}
+                    : status === 'creating'
+                      ? 'Starting the session…'
+                      : status === 'error'
+                        ? 'The session could not start'
+                        : lanTransport
+                          ? 'Hosting on your network · waiting for a collaborator'
+                          : 'Hosting · waiting for a collaborator'}
                 </strong>
-                <span className="share-status__mode">host is source of truth</span>
+                <span className="share-status__mode">
+                  {lanTransport ? 'local network' : 'host is source of truth'}
+                </span>
               </div>
 
               {peers.length > 1 && (
@@ -245,7 +367,132 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
                 </div>
               )}
 
-              {offerCode ? (
+              {lanTransport ? (
+                shareInvite ? (
+                  <section className="share-step">
+                    <header>
+                      <span className="share-step__number">1</span>
+                      <div>
+                        <strong>{browserInvite ? 'Share this link' : 'Share this address'}</strong>
+                        <p>
+                          {browserReady
+                            ? 'Browser guests open it without installing anything. Desktop app guests can paste the WebSocket address below.'
+                            : 'Share this WebSocket address with guests using the desktop app. Browser hosting needs the built frontend.'}
+                        </p>
+                      </div>
+                    </header>
+                    {!browserReady && (
+                      <div className="share-notice" role="status">
+                        <AlertIcon size={13} />
+                        <span>
+                          Run <code>npm run build</code>, then stop and start hosting again so
+                          browser guests can load the app.
+                        </span>
+                      </div>
+                    )}
+                    <div className="share-invite">
+                      {browserInvite && (
+                        <div className="share-qr">
+                          <QRCode
+                            value={browserInvite}
+                            size={190}
+                            level="L"
+                            bgColor="#f8fafc"
+                            fgColor="#0b111c"
+                          />
+                        </div>
+                      )}
+                      <div className="share-invite__actions">
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => copy(shareInvite, 'share-invite')}
+                        >
+                          {copied === 'share-invite' ? (
+                            <CheckIcon size={12} />
+                          ) : (
+                            <CopyIcon size={12} />
+                          )}
+                          {copied === 'share-invite'
+                            ? 'Copied'
+                            : browserInvite
+                              ? 'Copy browser link'
+                              : 'Copy LAN address'}
+                        </button>
+                        <p className="share-hint">
+                          {browserInvite
+                            ? 'Open the link in a browser on the same network (or VPN). This machine serves the app and relays the session.'
+                            : browserReady
+                              ? 'Anyone on the same network (or VPN) can join with this address.'
+                              : 'Desktop app guests can join with this address. Browser guests need a build of the frontend.'}
+                        </p>
+                      </div>
+                    </div>
+                    <textarea
+                      className="share-code"
+                      readOnly
+                      rows={3}
+                      value={shareInvite}
+                      aria-label="Session address"
+                      onFocus={(event) => event.target.select()}
+                    />
+                    {lanInvite && browserInvite && (
+                      <div className="share-alt">
+                        <span>Desktop app guests</span>
+                        <button
+                          type="button"
+                          className="share-alt__item"
+                          onClick={() => copy(lanInvite, 'app-invite')}
+                        >
+                          <code>{lanInvite}</code>
+                          {copied === 'app-invite' ? (
+                            <CheckIcon size={11} />
+                          ) : (
+                            <CopyIcon size={11} />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                    {alternateInvites.length > 0 && (
+                      <div className="share-alt">
+                        <span>Other addresses (try these if the first one fails)</span>
+                        {alternateInvites.map(({ url, kind }) => (
+                          <button
+                            key={url}
+                            type="button"
+                            className="share-alt__item"
+                            title={kind === 'browser' ? 'Browser link' : 'Desktop app address'}
+                            onClick={() => copy(url, url)}
+                          >
+                            <code>
+                              {kind === 'browser' ? 'Web · ' : 'App · '}
+                              {url}
+                            </code>
+                            {copied === url ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                ) : (
+                  <div className="share-invite-empty">
+                    <p>
+                      {status === 'error'
+                        ? 'The LAN server could not be started.'
+                        : 'Preparing the LAN address…'}
+                    </p>
+                    {status === 'error' && (
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        onClick={startHostOnLan}
+                      >
+                        Try again
+                      </button>
+                    )}
+                  </div>
+                )
+              ) : offerCode ? (
                 <>
                   <section className="share-step">
                     <header>
@@ -274,14 +521,16 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
                           {copied === 'offer' ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
                           {copied === 'offer' ? 'Copied' : 'Copy invite code'}
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn--ghost btn--sm"
-                          onClick={() => copy(inviteLink, 'link')}
-                        >
-                          {copied === 'link' ? <CheckIcon size={12} /> : <LinkIcon size={12} />}
-                          {copied === 'link' ? 'Copied' : 'Copy invite link'}
-                        </button>
+                        {!lanMode && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            onClick={() => copy(inviteLink, 'link')}
+                          >
+                            {copied === 'link' ? <CheckIcon size={12} /> : <LinkIcon size={12} />}
+                            {copied === 'link' ? 'Copied' : 'Copy invite link'}
+                          </button>
+                        )}
                         <p className="share-hint">
                           The link opens Blueprint Studio with this invite already loaded.
                         </p>
@@ -357,14 +606,10 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
             <div className="share-session">
               <div className="share-status">
                 <span className={`live-dot${status === 'connected' ? ' is-live' : ''}`} />
-                <strong>
-                  {status === 'connected'
-                    ? 'Connected'
-                    : status === 'disconnected'
-                      ? 'Connection lost'
-                      : 'Waiting for the host'}
-                </strong>
-                <span className="share-status__mode">peer-to-peer</span>
+                <strong>{guestStatus}</strong>
+                <span className="share-status__mode">
+                  {lanTransport ? 'local network' : 'peer-to-peer'}
+                </span>
               </div>
 
               {peers.length > 1 && (
@@ -389,7 +634,30 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
                 </div>
               )}
 
-              {answerCode && status !== 'disconnected' ? (
+              {lanTransport ? (
+                <div className="share-invite-empty">
+                  <p>
+                    {status === 'connected'
+                      ? 'You are connected to the host over the local network.'
+                      : status === 'error'
+                        ? 'Could not reach that host. Check the address, the firewall on the host machine, and that you are on the same network.'
+                        : hostEnded
+                          ? 'The host ended the session or the connection dropped.'
+                          : 'Connecting to the host over the local network…'}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={busy}
+                    onClick={() => {
+                      leave()
+                      clearError()
+                    }}
+                  >
+                    {busy ? 'Joining…' : 'Join another session'}
+                  </button>
+                </div>
+              ) : answerCode && status !== 'disconnected' ? (
                 <section className="share-step">
                   <header>
                     <span className="share-step__number">1</span>
@@ -467,7 +735,9 @@ export default function ShareDialog({ open, onClose, collab, initialCode = '', n
         <div className="share-dialog__security">
           <WifiIcon size={12} />
           <span>
-            WebRTC data channel encrypted in transit (DTLS). The canvas never touches a server.
+            {lanTransport
+              ? 'LAN session served by this app over HTTP and WebSocket. Traffic stays on your network; end the session when you are done.'
+              : 'WebRTC data channel encrypted in transit (DTLS). The canvas never touches a server.'}
           </span>
         </div>
       </div>

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { applyAnswer, closePeer, createAnswer, createOffer } from './signaling'
+import {
+  LanChannel,
+  createLanGuest,
+  listenLan,
+  startLanHost,
+  stopLanHost,
+} from './lan'
 import { canonicalWorkspace, workspaceSignature } from './workspace'
 import { uid } from '../blueprint/utils'
+import { deriveAiToken } from '../ai/token'
 
 const USER_KEY = 'blueprint-studio:collab-user:v1'
 const CURSOR_THROTTLE = 40
@@ -28,7 +36,7 @@ function pickColor(seed = '') {
 }
 
 function normalizeUser(user = {}) {
-  const id = String(user.id || uid('user'))
+  const id = String(user.id || uid('user')).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96) || uid('user')
   return {
     id,
     name: String(user.name || 'Guest').slice(0, 28),
@@ -90,6 +98,11 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
   const [peers, setPeers] = useState([])
   const [remoteCursors, setRemoteCursors] = useState({})
   const [connectionEpoch, setConnectionEpoch] = useState(0)
+  const [transport, setTransport] = useState(null)
+  const [lanHost, setLanHost] = useState(null)
+  const [agents, setAgents] = useState([])
+  const [aiAccess, setAiAccess] = useState(null)
+  const [aiJournal, setAiJournal] = useState([])
 
   const selfRef = useRef(self)
   const nodesRef = useRef(nodes)
@@ -102,11 +115,16 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
   const guestOpenRef = useRef(false)
   const guestInitializedRef = useRef(false)
   const lastAppliedRef = useRef('')
+  const lastHostSentRef = useRef('')
   const stateTimerRef = useRef(null)
   const cursorTimerRef = useRef(null)
   const lastCursorAtRef = useRef(0)
   const pendingCursorRef = useRef(null)
   const sessionTokenRef = useRef(0)
+  const lanRef = useRef({ unlisten: null, channels: new Map(), host: false })
+  const lanHostRef = useRef(null)
+  const agentsRef = useRef([])
+  const aiJournalsRef = useRef({})
 
   useEffect(() => {
     selfRef.current = self
@@ -125,6 +143,14 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     onRemoteRef.current = onRemoteWorkspace
   }, [onRemoteWorkspace])
 
+  useEffect(() => {
+    lanHostRef.current = lanHost
+  }, [lanHost])
+
+  useEffect(() => {
+    agentsRef.current = agents
+  }, [agents])
+
   const bumpConnection = useCallback(() => setConnectionEpoch((value) => value + 1), [])
 
   const clearStateTimer = useCallback(() => {
@@ -132,6 +158,29 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
       window.clearTimeout(stateTimerRef.current)
       stateTimerRef.current = null
     }
+  }, [])
+
+  const teardownLan = useCallback(() => {
+    const state = lanRef.current
+    if (state.unlisten) {
+      state.unlisten()
+      state.unlisten = null
+    }
+
+    const channels = [...state.channels.values()]
+    state.channels.clear()
+    const wasHost = state.host
+    state.host = false
+
+    if (wasHost) {
+      stopLanHost()
+    } else {
+      for (const channel of channels) channel.close()
+    }
+
+    setTransport(null)
+    setLanHost(null)
+    lanHostRef.current = null
   }, [])
 
   const resetSession = useCallback(() => {
@@ -149,7 +198,9 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     guestRef.current = null
     guestOpenRef.current = false
     guestInitializedRef.current = false
+    teardownLan()
     lastAppliedRef.current = ''
+    lastHostSentRef.current = ''
     roleRef.current = null
     setRole(null)
     setStatus('idle')
@@ -158,8 +209,12 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     setError('')
     setPeers([])
     setRemoteCursors({})
+    setAgents([])
+    agentsRef.current = []
+    setAiAccess(null)
+    setAiJournal([])
     bumpConnection()
-  }, [bumpConnection, clearStateTimer])
+  }, [bumpConnection, clearStateTimer, teardownLan])
 
   const broadcastPeers = useCallback(() => {
     const list = [
@@ -170,6 +225,51 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     for (const peer of hostPeersRef.current.values()) {
       send(peer.channel, { type: 'peers', peers: list })
     }
+  }, [])
+
+  const applyAgentPresence = useCallback((entry) => {
+    if (!entry || !entry.userId || !entry.sessionId) return
+    const key = `${entry.userId}:${entry.sessionId}`
+    setAgents((current) => {
+      const next = current.filter((agent) => `${agent.userId}:${agent.sessionId}` !== key)
+      if (entry.status !== 'offline' && (entry.groupName || entry.groupId)) {
+        next.push({ ...entry, key, seen: Date.now() })
+      }
+      agentsRef.current = next
+      return next
+    })
+  }, [])
+
+  const broadcastAgents = useCallback((list) => {
+    const message = { type: 'agent-presence-list', agents: list }
+    for (const peer of hostPeersRef.current.values()) send(peer.channel, message)
+  }, [])
+
+  const publishAgentPresence = useCallback(
+    (entry) => {
+      if (!entry) return
+      applyAgentPresence(entry)
+      if (roleRef.current === 'host') {
+        const key = `${entry.userId}:${entry.sessionId}`
+        const next = agentsRef.current.filter(
+          (agent) => `${agent.userId}:${agent.sessionId}` !== key,
+        )
+        if (entry.status !== 'offline' && (entry.groupName || entry.groupId)) {
+          next.push({ ...entry, key, seen: Date.now() })
+        }
+        agentsRef.current = next
+        broadcastAgents(next)
+      }
+    },
+    [applyAgentPresence, broadcastAgents],
+  )
+
+  const sendAiJournal = useCallback((userId, entries) => {
+    aiJournalsRef.current[userId] = entries
+    if (roleRef.current !== 'host') return
+    if (!userId || userId === selfRef.current.id) return
+    const peer = hostPeersRef.current.get(userId)
+    if (peer) send(peer.channel, { type: 'ai-journal', entries })
   }, [])
 
   const upsertCursor = useCallback((from, user, x, y, active) => {
@@ -228,11 +328,19 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     stateTimerRef.current = window.setTimeout(() => {
       stateTimerRef.current = null
       const workspace = canonicalWorkspace(nodesRef.current, projectNameRef.current)
+      const signature = workspaceSignature(workspace)
       if (roleRef.current === 'host') {
+        if (signature === lastHostSentRef.current) return
+        let sent = false
         for (const peer of hostPeersRef.current.values()) {
-          if (send(peer.channel, { type: 'state', workspace })) peer.lastSent = workspace
+          if (send(peer.channel, { type: 'state', workspace })) {
+            peer.lastSent = workspace
+            sent = true
+          }
         }
+        if (sent) lastHostSentRef.current = signature
       } else if (roleRef.current === 'guest') {
+        if (signature === lastAppliedRef.current) return
         send(guestRef.current?.channel, { type: 'state', workspace })
       }
     }, STATE_DEBOUNCE)
@@ -251,13 +359,17 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
         delete next[peer.id]
         return next
       })
+      const nextAgents = agentsRef.current.filter((agent) => agent.userId !== peer.id)
+      agentsRef.current = nextAgents
+      setAgents(nextAgents)
+      if (roleRef.current === 'host') broadcastAgents(nextAgents)
       broadcastPeers()
       setStatus((current) =>
         current === 'error' ? current : hostPeersRef.current.size ? 'connected' : 'idle',
       )
       bumpConnection()
     },
-    [broadcastPeers, bumpConnection],
+    [broadcastAgents, broadcastPeers, bumpConnection],
   )
 
   const handleHostMessage = useCallback(
@@ -339,11 +451,31 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
               role: 'guest',
             })),
           ]
-          send(channel, { type: 'welcome', host, peers: list })
+          const hostInfo = lanHostRef.current
+          const baseToken = hostInfo?.token || ''
+          const aiToken = deriveAiToken(baseToken, user.id)
+          const mcpUrl =
+            hostInfo?.mcpUrls?.[0] ||
+            (hostInfo?.urls?.[0]
+              ? `${hostInfo.urls[0].replace(/^ws:/, 'http:').split('/?')[0]}/mcp`
+              : '')
+          send(channel, {
+            type: 'welcome',
+            host,
+            peers: list,
+            ...(aiToken && mcpUrl ? { ai: { token: aiToken, url: mcpUrl } } : {}),
+          })
+          const guestJournal = aiJournalsRef.current[user.id]
+          if (Array.isArray(guestJournal)) {
+            send(channel, { type: 'ai-journal', entries: guestJournal })
+          }
           send(channel, {
             type: 'state',
             workspace: canonicalWorkspace(nodesRef.current, projectNameRef.current),
           })
+          if (agentsRef.current.length) {
+            send(channel, { type: 'agent-presence-list', agents: agentsRef.current })
+          }
           setPeers(list)
           for (const other of hostPeersRef.current.values()) {
             if (other.id !== user.id) send(other.channel, { type: 'peers', peers: list })
@@ -360,14 +492,96 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
       channel.onclose = () => {
         if (peer) dropHostPeer(peer)
       }
-      pc.onconnectionstatechange = () => {
-        if (peer && ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-          dropHostPeer(peer)
+      if (pc) {
+        pc.onconnectionstatechange = () => {
+          if (peer && ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+            dropHostPeer(peer)
+          }
         }
       }
     },
     [broadcastPeers, bumpConnection, dropHostPeer, handleHostMessage],
   )
+
+  const openLanHost = useCallback(async () => {
+    const state = lanRef.current
+    const token = sessionTokenRef.current
+    state.host = true
+    setTransport('lan')
+
+    let unlisten
+    try {
+      unlisten = await listenLan({
+        onMessage: (clientId, text) => {
+          state.channels.get(clientId)?.receive(text)
+        },
+        onPeer: (clientId, connected) => {
+          if (connected) {
+            if (state.channels.has(clientId)) return
+            const channel = new LanChannel(clientId)
+            state.channels.set(clientId, channel)
+            bindHostChannel(null, channel)
+            channel.open()
+          } else {
+            const channel = state.channels.get(clientId)
+            if (!channel) return
+            state.channels.delete(clientId)
+            channel.remoteClose()
+          }
+        },
+      })
+    } catch (cause) {
+      state.host = false
+      setError(cause?.message || 'Could not subscribe to LAN events.')
+      setStatus('error')
+      return
+    }
+
+    if (sessionTokenRef.current !== token) {
+      unlisten()
+      state.host = false
+      return
+    }
+    state.unlisten = unlisten
+
+    try {
+      const info = await startLanHost()
+      if (sessionTokenRef.current !== token) {
+        stopLanHost()
+        return
+      }
+      lanHostRef.current = info
+      setLanHost(info)
+      if (info?.token) {
+        const url =
+          info.mcpUrls?.[0] ||
+          (info.urls?.[0]
+            ? `${info.urls[0].replace(/^ws:/, 'http:').split('/?')[0]}/mcp`
+            : '')
+        if (url) {
+          setAiAccess({ token: deriveAiToken(info.token, selfRef.current.id), url })
+        }
+      }
+      setStatus('connected')
+      bumpConnection()
+    } catch (cause) {
+      if (sessionTokenRef.current !== token) return
+      state.unlisten?.()
+      state.unlisten = null
+      state.host = false
+      setError(cause?.message || String(cause) || 'Could not start the LAN session.')
+      setStatus('error')
+    }
+  }, [bindHostChannel, bumpConnection])
+
+  const startHostOnLan = useCallback(async () => {
+    resetSession()
+    setRole('host')
+    roleRef.current = 'host'
+    setStatus('creating')
+    setError('')
+    await openLanHost()
+  }, [openLanHost, resetSession])
 
   const createHostOffer = useCallback(async () => {
     setError('')
@@ -395,6 +609,7 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     resetSession()
     setRole('host')
     roleRef.current = 'host'
+    setTransport('webrtc')
     await createHostOffer()
   }, [createHostOffer, resetSession])
 
@@ -429,6 +644,7 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
             })),
           )
         }
+        if (message.ai?.token && message.ai?.url) setAiAccess(message.ai)
         return
       }
 
@@ -457,6 +673,24 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
         return
       }
 
+      if (message.type === 'agent-presence-list' && Array.isArray(message.agents)) {
+        const now = Date.now()
+        const next = message.agents.map((agent) => ({ ...agent, seen: now }))
+        agentsRef.current = next
+        setAgents(next)
+        return
+      }
+
+      if (message.type === 'agent-presence' && message.agent) {
+        applyAgentPresence(message.agent)
+        return
+      }
+
+      if (message.type === 'ai-journal' && Array.isArray(message.entries)) {
+        setAiJournal(message.entries)
+        return
+      }
+
       if (message.type === 'cursor') {
         if (message.from === selfRef.current.id) return
         upsertCursor(
@@ -474,7 +708,7 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
         setError('The host ended the session.')
       }
     },
-    [bumpConnection, clearStateTimer, resetSession, upsertCursor],
+    [applyAgentPresence, bumpConnection, clearStateTimer, resetSession, upsertCursor],
   )
 
   const bindGuestChannel = useCallback(
@@ -495,11 +729,71 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
         setStatus((current) => (current === 'error' ? current : 'disconnected'))
       }
       channel.onerror = () => {
-        setError('The peer connection dropped.')
+        setError('The collaboration connection dropped.')
         setStatus('error')
       }
     },
     [bumpConnection, handleGuestMessage],
+  )
+
+  const joinOnLan = useCallback(
+    async (invite) => {
+      resetSession()
+      setRole('guest')
+      roleRef.current = 'guest'
+      setStatus('creating')
+      setError('')
+      setTransport('lan')
+
+      const state = lanRef.current
+      const token = sessionTokenRef.current
+      let guest
+      try {
+        guest = await createLanGuest(invite)
+      } catch (cause) {
+        setError(cause?.message || String(cause) || 'Could not reach the host.')
+        setStatus('error')
+        return
+      }
+
+      if (sessionTokenRef.current !== token) {
+        guest.channel.close()
+        return
+      }
+
+      const { channel } = guest
+      const channelKey = channel.clientId || 'browser'
+      state.channels.set(channelKey, channel)
+      guestRef.current = { pc: null, channel }
+
+      let unlisten
+      try {
+        unlisten = await guest.subscribe(
+          (text) => channel.receive(text),
+          (connected) => {
+            if (!connected) channel.remoteClose()
+          },
+        )
+      } catch (cause) {
+        channel.close()
+        state.channels.delete(channelKey)
+        setError(cause?.message || 'Could not subscribe to LAN events.')
+        setStatus('error')
+        return
+      }
+
+      if (sessionTokenRef.current !== token) {
+        unlisten()
+        channel.close()
+        state.channels.delete(channelKey)
+        return
+      }
+      state.unlisten = unlisten
+
+      bindGuestChannel(channel)
+      guest.start()
+    },
+    [bindGuestChannel, resetSession],
   )
 
   const joinWithOffer = useCallback(
@@ -509,6 +803,7 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
       roleRef.current = 'guest'
       setStatus('creating')
       setError('')
+      setTransport('webrtc')
 
       try {
         const { pc, code: answer } = await createAnswer(code, {
@@ -606,13 +901,28 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
   }, [role])
 
   useEffect(() => {
+    if (!role) return undefined
+    const timer = window.setInterval(() => {
+      setAgents((current) => {
+        const now = Date.now()
+        const next = current.filter((agent) => now - agent.seen <= 300000)
+        if (next.length !== current.length) {
+          agentsRef.current = next
+          if (roleRef.current === 'host') broadcastAgents(next)
+          return next
+        }
+        return current
+      })
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [broadcastAgents, role])
+
+  useEffect(() => {
     if (!role) return
     if (role === 'host' && !hostPeersRef.current.size) return
     if (role === 'guest' && (!guestOpenRef.current || !guestInitializedRef.current)) return
-
-    const workspace = canonicalWorkspace(nodes, projectName)
-    const signature = workspaceSignature(workspace)
-    if (signature === lastAppliedRef.current) return
+    // Canonicalising and hashing the whole workspace is deferred to the
+    // debounced timer, so dragging does not allocate a signature every frame.
     scheduleState()
   }, [connectionEpoch, nodes, projectName, role, scheduleState])
 
@@ -648,10 +958,19 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     peers: participants,
     connectedCount,
     cursors,
+    transport,
+    lanHost,
+    agents,
+    aiAccess,
+    aiJournal,
+    publishAgentPresence,
+    sendAiJournal,
     startHost,
+    startHostOnLan,
     createHostOffer,
     acceptAnswer,
     joinWithOffer,
+    joinOnLan,
     leave,
     updateSelf,
     sendCursor,

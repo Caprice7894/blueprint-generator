@@ -278,12 +278,9 @@ export function renameReference(reference = '', previousName, nextName) {
   return String(reference)
     .split(':')
     .map((segment) => {
-      const parts = segment.split('\\')
-      if (parts[parts.length - 1] === previousName) {
-        parts[parts.length - 1] = nextName
-        return parts.join('\\')
-      }
-      return segment
+      const match = segment.match(/^(.*[/\\])?([^/\\]+)$/)
+      if (!match || match[2] !== previousName) return segment
+      return `${match[1] || ''}${nextName}`
     })
     .join(':')
 }

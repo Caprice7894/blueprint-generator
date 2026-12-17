@@ -7,6 +7,13 @@ import {
 } from './constants'
 import { controllerModelName, referenceModelName } from './utils'
 import { encodeLayout } from './layout'
+import {
+  groupClassOf,
+  groupNameOf,
+  groupsFromNodes,
+  isValidGroupClass,
+  modelYamlName,
+} from './groups'
 
 const KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_./\\-]*$/
 const RESERVED_WORDS = /^(true|false|null|yes|no|on|off|~|y|n)$/i
@@ -295,9 +302,10 @@ export function generateYaml(nodes, projectName = '') {
 
   for (const node of modelNodes) {
     const name = String(node.data.name || '').trim()
-    if (!name || seenModels.has(name)) continue
-    seenModels.add(name)
-    modelLines.push(`  ${yamlKey(name)}:`)
+    const effectiveName = modelYamlName(node)
+    if (!name || !effectiveName || seenModels.has(effectiveName)) continue
+    seenModels.add(effectiveName)
+    modelLines.push(`  ${yamlKey(effectiveName)}:`)
     modelLines.push(...buildModelBody(node.data).map((line) => `    ${line}`))
   }
 
@@ -326,7 +334,7 @@ export function generateYaml(nodes, projectName = '') {
 
   const seeders = modelNodes
     .filter((node) => node.data.seeder)
-    .map((node) => String(node.data.name || '').trim())
+    .map((node) => modelYamlName(node))
     .filter(Boolean)
 
   if (seeders.length) {
@@ -384,26 +392,68 @@ export function collectIssues(nodes) {
   const models = nodes.filter((node) => node.type === 'model')
   const controllers = nodes.filter((node) => node.type === 'controller')
   const modelNames = new Map()
+  const baseModelNames = new Map()
   const definedModelNames = new Set()
   const controllerNames = new Map()
   const validModelName = /^[A-Za-z_][A-Za-z0-9_]*$/
   const validControllerName = /^[A-Za-z_][A-Za-z0-9_]*(?:[/\\][A-Za-z_][A-Za-z0-9_]*)*$/
 
-  for (const node of models) {
-    const name = String(node.data.name || '').trim()
-    if (name && validModelName.test(name)) definedModelNames.add(name)
+  for (const group of groupsFromNodes(nodes)) {
+    const explicitClass = group.classPath
+    if (explicitClass && !isValidGroupClass(explicitClass)) {
+      push(
+        'error',
+        `Group "${group.name}" has an invalid model class name "${explicitClass}".`,
+        group.nodeIds[0] || null,
+      )
+    }
   }
 
   for (const node of models) {
     const name = String(node.data.name || '').trim()
+    const effectiveName = modelYamlName(node)
+    if (name && validModelName.test(name)) {
+      definedModelNames.add(name)
+      if (effectiveName) definedModelNames.add(effectiveName)
+    }
+  }
+
+  for (const node of models) {
+    const name = String(node.data.name || '').trim()
+    const effectiveName = modelYamlName(node)
+    const groupName = groupNameOf(node)
+    const explicitClass = groupClassOf(node)
+    if (groupName && explicitClass && !isValidGroupClass(explicitClass)) {
+      push(
+        'error',
+        `Model "${name || 'untitled'}": group class name "${explicitClass}" is not a valid PHP namespace.`,
+        node.id,
+      )
+    }
     if (!name) {
       push('error', 'A model is missing its name.', node.id)
     } else if (!validModelName.test(name)) {
       push('error', `Model "${name}" is not a valid class name.`, node.id)
-    } else if (modelNames.has(name)) {
-      push('error', `Duplicate model "${name}" — only the first one is generated.`, node.id)
+    } else if (modelNames.has(effectiveName)) {
+      push(
+        'error',
+        `Duplicate model "${effectiveName}" — only the first one is generated.`,
+        node.id,
+      )
     } else {
-      modelNames.set(name, node.id)
+      modelNames.set(effectiveName, node.id)
+      if (baseModelNames.has(name)) {
+        const previous = baseModelNames.get(name)
+        if (previous !== effectiveName) {
+          push(
+            'warning',
+            `Model "${name}" is also declared as "${previous}". Blueprint resolves relationships by basename, so use a fully qualified target when it is ambiguous.`,
+            node.id,
+          )
+        }
+      } else {
+        baseModelNames.set(name, effectiveName)
+      }
     }
 
     const columnNames = new Set()

@@ -30,9 +30,11 @@ import {
   BoxIcon,
   ChevronIcon,
   CopyIcon,
+  FolderIcon,
   PlusIcon,
   ResetIcon,
   TrashIcon,
+  XIcon,
 } from './icons'
 
 function Field({ label, hint, children, className = '' }) {
@@ -103,7 +105,7 @@ function ModifierChip({ active, onClick, children }) {
   )
 }
 
-function InspectorShell({ node, kind, subtitle, onDelete, children }) {
+function InspectorShell({ node, kind, subtitle, onDelete, onDetach, children }) {
   return (
     <div className="inspector">
       <div className="inspector__head">
@@ -114,6 +116,26 @@ function InspectorShell({ node, kind, subtitle, onDelete, children }) {
           <h2>{node.data.name || `Untitled ${kind}`}</h2>
           <p>{subtitle}</p>
         </div>
+        {node.data.group && (
+          <span className="inspector__group-wrap">
+            <span className="inspector__group" title={`Group: ${node.data.group}`}>
+              <FolderIcon size={11} />
+              <span>{node.data.group}</span>
+            </span>
+            {onDetach && (
+              <button
+                type="button"
+                className="inspector__detach"
+                title="Detach this node from its group"
+                aria-label="Detach from group"
+                onClick={onDetach}
+              >
+                <XIcon size={11} />
+                Detach
+              </button>
+            )}
+          </span>
+        )}
         <button
           type="button"
           className="icon-btn icon-btn--danger"
@@ -287,7 +309,7 @@ function RelationshipEditor({ relationship, index, modelNames, listId, onChange,
   )
 }
 
-function ModelInspector({ node, nodes, onChange, onRename, onDelete }) {
+function ModelInspector({ node, nodes, onChange, onRename, onDelete, onDetach }) {
   const data = node.data
   const columns = data.columns || []
   const relationships = data.relationships || []
@@ -319,6 +341,7 @@ function ModelInspector({ node, nodes, onChange, onRename, onDelete }) {
       kind="model"
       subtitle={`${columns.length} columns · ${relationships.length} relationships`}
       onDelete={onDelete}
+      onDetach={onDetach}
     >
       <datalist id={datalistId}>
         {modelNames.map((name) => (
@@ -722,7 +745,7 @@ function ActionCard({ action, state, controllerName, onToggle, onStatements }) {
   )
 }
 
-function ControllerInspector({ node, nodes, onChange, onDelete }) {
+function ControllerInspector({ node, nodes, onChange, onDelete, onDetach }) {
   const data = node.data
   const models = nodes.filter((item) => item.type === 'model')
   const isResource = data.kind === 'web' || data.kind === 'api'
@@ -774,6 +797,7 @@ function ControllerInspector({ node, nodes, onChange, onDelete }) {
       kind="controller"
       subtitle={`${data.kind} controller · model ${controllerModelName(data.name) || '—'}`}
       onDelete={onDelete}
+      onDetach={onDetach}
     >
       <Section title="Identity">
         <Field label="Controller name" hint="Use Api/Product for a namespaced controller">
@@ -1175,6 +1199,7 @@ export default function Inspector({
   onUpdateNode,
   onRenameModel,
   onDeleteNode,
+  onDetachNode,
   onSelectNode,
   onAddModel,
   onAddController,
@@ -1199,6 +1224,7 @@ export default function Inspector({
         onChange={(patch) => onUpdateNode(node.id, patch)}
         onRename={(name) => onRenameModel(node.id, name)}
         onDelete={() => onDeleteNode(node.id)}
+        onDetach={node.data.group ? () => onDetachNode(node.id) : undefined}
       />
     )
   }
@@ -1209,6 +1235,7 @@ export default function Inspector({
       nodes={nodes}
       onChange={(patch) => onUpdateNode(node.id, patch)}
       onDelete={() => onDeleteNode(node.id)}
+      onDetach={node.data.group ? () => onDetachNode(node.id) : undefined}
     />
   )
 }

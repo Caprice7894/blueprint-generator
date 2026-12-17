@@ -168,6 +168,41 @@ export function ChevronIcon(props) {
   )
 }
 
+export function UndoIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="m9 14-5-5 5-5" />
+      <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+    </Svg>
+  )
+}
+
+export function RedoIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="m15 14 5-5-5-5" />
+      <path d="M20 9H10a6 6 0 0 0 0 12h3" />
+    </Svg>
+  )
+}
+
+export function FolderIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+    </Svg>
+  )
+}
+
+export function FolderPlusIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+      <path d="M12 11v6M9 14h6" />
+    </Svg>
+  )
+}
+
 export function LogoIcon(props) {
   return (
     <Svg {...props}>

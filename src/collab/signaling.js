@@ -4,6 +4,8 @@
 // a deflate-raw compressed SDP wrapped in base64url, so it stays small enough to
 // fit in a QR code without any signaling server.
 
+import { WEBRTC_UNAVAILABLE_MESSAGE, supportsWebRTC } from '../platform'
+
 const PREFIX_DEFLATE = 'BP1.'
 const PREFIX_PLAIN = 'BP0.'
 
@@ -93,7 +95,12 @@ function waitForIceGathering(pc, timeout = 4500) {
   })
 }
 
+function requireWebRTC() {
+  if (!supportsWebRTC()) throw new Error(WEBRTC_UNAVAILABLE_MESSAGE)
+}
+
 export async function createOffer() {
+  requireWebRTC()
   const pc = new RTCPeerConnection(PEER_CONFIG)
   const channel = pc.createDataChannel('blueprint-collab', { ordered: true })
   const offer = await pc.createOffer()
@@ -104,6 +111,7 @@ export async function createOffer() {
 }
 
 export async function createAnswer(offerCode, { onChannel } = {}) {
+  requireWebRTC()
   const payload = await unpackSignal(offerCode)
   if (payload.kind !== 'offer') {
     throw new Error('That code is an answer, not an invite. Ask the host for a new invite code.')

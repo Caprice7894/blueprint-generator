@@ -1,4 +1,10 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertIcon, CheckIcon, CodeIcon, CopyIcon, DownloadIcon, InfoIcon } from './icons'
+
+// Fixed row height lets the YAML viewer window its lines. Huge drafts can have
+// tens of thousands of lines; mounting every line as DOM nodes spikes memory.
+const LINE_HEIGHT = 19
+const OVERSCAN = 12
 
 function highlightLine(line, number) {
   const indent = line.match(/^\s*/)?.[0] || ''
@@ -42,10 +48,36 @@ export default function YamlPanel({
   onDownload,
   copied,
 }) {
-  const lines = yaml.replace(/\n$/, '').split('\n')
+  const lines = useMemo(() => yaml.replace(/\n$/, '').split('\n'), [yaml])
   const errors = issues.filter((issue) => issue.level === 'error')
   const warnings = issues.filter((issue) => issue.level === 'warning')
   const visibleIssues = [...errors, ...warnings]
+  const scrollRef = useRef(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(600)
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element) return undefined
+    const update = () => setViewportHeight(element.clientHeight || 600)
+    update()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update)
+      return () => window.removeEventListener('resize', update)
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  const maxScroll = Math.max(0, lines.length * LINE_HEIGHT - viewportHeight)
+  const clampedScroll = Math.min(scrollTop, maxScroll)
+  const start = Math.max(0, Math.floor(clampedScroll / LINE_HEIGHT) - OVERSCAN)
+  const end = Math.min(
+    lines.length,
+    Math.ceil((clampedScroll + viewportHeight) / LINE_HEIGHT) + OVERSCAN,
+  )
+  const visibleLines = lines.slice(start, end)
 
   return (
     <div className="yaml-panel">
@@ -96,9 +128,25 @@ export default function YamlPanel({
         </div>
       )}
 
-      <div className="yaml-scroll">
+      <div
+        className="yaml-scroll"
+        ref={scrollRef}
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      >
         <div className="yaml-code">
-          {lines.map((line, index) => highlightLine(line, index + 1))}
+          {start > 0 && (
+            <div
+              aria-hidden="true"
+              style={{ height: start * LINE_HEIGHT, flex: 'none' }}
+            />
+          )}
+          {visibleLines.map((line, index) => highlightLine(line, start + index + 1))}
+          {end < lines.length && (
+            <div
+              aria-hidden="true"
+              style={{ height: (lines.length - end) * LINE_HEIGHT, flex: 'none' }}
+            />
+          )}
         </div>
       </div>
 

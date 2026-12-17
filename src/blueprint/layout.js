@@ -4,10 +4,21 @@
 // relationship. Coordinates are not part of the Blueprint DSL, so they travel in
 // an ignored comment block. Opening the exported file restores the canvas exactly
 // and normal YAML/Blueprint tooling keeps working.
+//
+// v2 adds explicit group metadata (stable id, display name, model class path).
+// v1 blocks produced by older Studio builds are still read and applied.
+
+import {
+  groupClassOf,
+  groupIdOf,
+  groupNameOf,
+  modelYamlName,
+} from './groups'
 
 const MARKER = '# @blueprint-studio-layout'
 const END_MARKER = '# @blueprint-studio-layout-end'
-const VERSION = 1
+const VERSION = 2
+const SUPPORTED_VERSIONS = new Set([1, 2])
 
 function toBase64Url(text) {
   const bytes = new TextEncoder().encode(text)
@@ -34,18 +45,46 @@ function round(value) {
   return Number.isFinite(number) ? Math.round(number) : 0
 }
 
-/** Build the comment block that stores node positions, keyed by type and name. */
+function layoutName(node) {
+  if (node?.type === 'model') return modelYamlName(node)
+  return String(node?.data?.name || '').trim()
+}
+
+function layoutKey(node) {
+  const name = layoutName(node)
+  return name ? `${node.type}:${name}` : ''
+}
+
+/** Build the comment block that stores node positions and groups, keyed by type and effective name. */
 export function encodeLayout(nodes) {
   const positions = {}
+  const groups = {}
+
   for (const node of nodes || []) {
-    const name = String(node?.data?.name || '').trim()
-    if (!name) continue
-    positions[`${node.type}:${name}`] = [round(node.position?.x), round(node.position?.y)]
+    const key = layoutKey(node)
+    if (!key) continue
+
+    positions[key] = [round(node.position?.x), round(node.position?.y)]
+
+    const group = groupNameOf(node)
+    if (group) {
+      groups[key] = {
+        name: group,
+        ...(groupClassOf(node) ? { classPath: groupClassOf(node) } : {}),
+        ...(groupIdOf(node) ? { id: groupIdOf(node) } : {}),
+      }
+    }
   }
 
   if (!Object.keys(positions).length) return ''
 
-  const payload = toBase64Url(JSON.stringify({ v: VERSION, positions }))
+  const payload = toBase64Url(
+    JSON.stringify({
+      v: VERSION,
+      positions,
+      ...(Object.keys(groups).length ? { groups } : {}),
+    }),
+  )
   const chunks = payload.match(/.{1,92}/g) || []
   return [
     '# Blueprint Studio canvas layout (safe to keep; Blueprint ignores comments).',
@@ -71,25 +110,68 @@ export function readLayout(content) {
 
   try {
     const parsed = JSON.parse(fromBase64Url(payload.join('')))
-    if (parsed?.v !== VERSION || !parsed.positions || typeof parsed.positions !== 'object') {
+    if (
+      !SUPPORTED_VERSIONS.has(parsed?.v) ||
+      !parsed.positions ||
+      typeof parsed.positions !== 'object'
+    ) {
       return { error: 'Unsupported canvas layout metadata was ignored.' }
     }
-    return { positions: parsed.positions }
+    return {
+      version: parsed.v,
+      positions: parsed.positions,
+      groups:
+        parsed.groups && typeof parsed.groups === 'object' ? parsed.groups : null,
+    }
   } catch {
     return { error: 'Invalid canvas layout metadata was ignored.' }
   }
 }
 
-/** Apply stored positions to freshly imported nodes, matching type and name. */
-export function applyLayout(nodes, positions) {
-  if (!positions) return nodes
+function normalizeGroupEntry(entry) {
+  if (typeof entry === 'string') {
+    const name = entry.trim()
+    return name ? { name, classPath: '', id: '' } : null
+  }
+  if (!entry || typeof entry !== 'object') return null
+  const name = String(entry.name || entry.group || '').trim()
+  if (!name) return null
+  return {
+    name,
+    classPath: typeof entry.classPath === 'string' ? entry.classPath.trim() : '',
+    id: typeof entry.id === 'string' ? entry.id.trim() : '',
+  }
+}
+
+/** Apply stored positions and groups to freshly imported nodes, matching type and effective name. */
+export function applyLayout(nodes, positions = {}, groups = null) {
+  if (!positions && !groups) return nodes
   return (nodes || []).map((node) => {
     const name = String(node?.data?.name || '').trim()
-    const point = positions[`${node.type}:${name}`]
-    if (!Array.isArray(point) || point.length < 2) return node
-    const x = Number(point[0])
-    const y = Number(point[1])
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return node
-    return { ...node, position: { x, y } }
+    const effectiveKey = layoutKey(node)
+    const plainKey = `${node.type}:${name}`
+    const point = positions?.[effectiveKey] || positions?.[plainKey]
+    const rawGroup = groups?.[effectiveKey] ?? groups?.[plainKey]
+
+    let next = node
+    if (Array.isArray(point) && point.length >= 2) {
+      const x = Number(point[0])
+      const y = Number(point[1])
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        next = { ...next, position: { x, y } }
+      }
+    }
+
+    const group = normalizeGroupEntry(rawGroup)
+    if (group) {
+      const data = { ...next.data, group: group.name }
+      if (group.classPath) data.groupClass = group.classPath
+      else delete data.groupClass
+      if (group.id) data.groupId = group.id
+      else delete data.groupId
+      next = { ...next, data }
+    }
+
+    return next
   })
 }

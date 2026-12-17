@@ -1,4 +1,4 @@
-import { Handle, Position } from '@xyflow/react'
+import { Handle, Position, useViewportStore } from '@xyflow/react'
 import {
   API_ACTIONS,
   CONTROLLER_KINDS,
@@ -6,7 +6,13 @@ import {
   WEB_ACTIONS,
 } from '../blueprint/constants'
 import { columnPreview, controllerModelName, lastSegment } from '../blueprint/utils'
-import { BoltIcon, BoxIcon, LinkIcon } from './icons'
+import { BoltIcon, BoxIcon, FolderIcon, LinkIcon } from './icons'
+
+// At overview zoom (for example fitView over a huge canvas) show a small
+// summary instead of every column of every model. Once zoomed in enough to
+// read a node, render the full field list — only visible nodes are mounted.
+const DETAIL_ZOOM = 0.4
+const OVERVIEW_COLUMNS = 2
 
 function primaryKeyTag(value) {
   if (value === 'uuid') return 'UUID'
@@ -17,10 +23,40 @@ function primaryKeyTag(value) {
   return option && value !== 'default' ? option.label : 'ID'
 }
 
+function GroupChip({ group }) {
+  if (!group) return null
+  return (
+    <span className="bp-node__chip bp-node__chip--group" title={`Group: ${group}`}>
+      <FolderIcon size={10} />
+      <span className="bp-node__chip-label">{group}</span>
+    </span>
+  )
+}
+
+export function VisualGroupNode({ data }) {
+  return (
+    <div className="visual-group-node__content">
+      <div className="visual-group-node__header">
+        <FolderIcon size={14} />
+        <strong>{data.group}</strong>
+        {data.classPath && (
+          <code className="visual-group-node__class" title="Model namespace">
+            {data.classPath}
+          </code>
+        )}
+        <span>
+          {data.count} {data.count === 1 ? 'node' : 'nodes'}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function ModelNode({ data, selected }) {
   const columns = data.columns || []
   const relationships = data.relationships || []
-  const shownColumns = columns.slice(0, columns.length)
+  const compact = useViewportStore((state) => state.transform[2] < DETAIL_ZOOM)
+  const shownColumns = compact ? columns.slice(0, OVERVIEW_COLUMNS) : columns
   const hiddenCount = columns.length - shownColumns.length
 
   return (
@@ -52,6 +88,7 @@ export function ModelNode({ data, selected }) {
       </div>
 
       <div className="bp-node__footer">
+        <GroupChip group={data.group} />
         <span>
           {columns.length} {columns.length === 1 ? 'field' : 'fields'}
         </span>
@@ -124,6 +161,7 @@ export function ControllerNode({ data, selected }) {
       </div>
 
       <div className="bp-node__footer">
+        <GroupChip group={data.group} />
         {data.policies && <span className="bp-node__chip bp-node__chip--policy">policy</span>}
         {data.parent && <span className="bp-node__chip">nested</span>}
         {data.store && <span className="bp-node__chip">store relation</span>}

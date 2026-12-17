@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { importDraft } from '../blueprint/importer'
 import {
   isAbortError,
+  onNativeFileDrop,
   openDraftFile,
   readDroppedFile,
-  supportsFileSystemAccess,
+  supportsFileBinding,
 } from '../blueprint/fileSystem'
 import { AlertIcon, CheckIcon, InfoIcon, UploadIcon, XIcon } from './icons'
 
@@ -30,13 +31,41 @@ export default function ImportDialog({ onClose, onImport }) {
   const [dragging, setDragging] = useState(false)
   const fileInputRef = useRef(null)
 
-  const loadFile = (file) => {
+  const loadFile = useCallback((file) => {
     setError('')
     setPending(null)
     setText(file.text)
     setFileName(file.name)
     setFileHandle(file.handle || null)
-  }
+  }, [])
+
+  useEffect(() => {
+    let disposed = false
+    let unlisten = null
+
+    onNativeFileDrop({
+      onDragState: setDragging,
+      onDrop: (file, dropError) => {
+        if (dropError) {
+          setError('Could not read the dropped file.')
+          return
+        }
+        if (file) loadFile(file)
+      },
+    })
+      .then((stop) => {
+        if (disposed) stop()
+        else unlisten = stop
+      })
+      .catch(() => {
+        // Native drag/drop is optional; the web fallback still works.
+      })
+
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [loadFile])
 
   const readFile = async (file) => {
     if (!file) return
@@ -50,7 +79,7 @@ export default function ImportDialog({ onClose, onImport }) {
   }
 
   const chooseFile = async () => {
-    if (!supportsFileSystemAccess()) {
+    if (!supportsFileBinding()) {
       fileInputRef.current?.click()
       return
     }
@@ -207,7 +236,7 @@ export default function ImportDialog({ onClose, onImport }) {
         <div className="import-dialog__foot">
           <span className="import-dialog__hint">
             <CheckIcon size={12} />
-            {supportsFileSystemAccess()
+            {supportsFileBinding()
               ? 'Open a file to keep it in sync automatically'
               : 'Supports models, controllers and seeders'}
           </span>

@@ -17,6 +17,7 @@ import {
   upperFirst,
 } from './utils'
 import { applyLayout, readLayout } from './layout'
+import { parseNamespacedName } from './groups'
 
 const MODEL_SPECIAL_KEYS = new Set([
   'id',
@@ -366,8 +367,8 @@ function parseModelMeta(meta, warnings, context) {
   return result
 }
 
-function buildModel(name, rawDefinition, seederNames, warnings) {
-  const context = `Model "${name}"`
+function buildModel(name, rawDefinition, seederNames, warnings, sourceKey = name) {
+  const context = `Model "${sourceKey}"`
   if (rawDefinition != null && (typeof rawDefinition !== 'object' || Array.isArray(rawDefinition))) {
     warnings.push(`${context}: expected a map of columns.`)
     return null
@@ -446,7 +447,7 @@ function buildModel(name, rawDefinition, seederNames, warnings) {
     primaryKey,
     timestamps,
     softDeletes,
-    seeder: seederNames.has(name),
+    seeder: seederNames.has(sourceKey) || seederNames.has(name),
     columns,
     relationships,
     meta: parseModelMeta(keys.get('meta')?.value, warnings, context),
@@ -660,9 +661,16 @@ export function importDraft(content) {
   const nodes = []
   const modelsById = new Map()
 
-  modelEntries.forEach(([name, definition], index) => {
-    const data = buildModel(name, definition, seederNames, warnings)
+  modelEntries.forEach(([rawName, definition], index) => {
+    const { classPath, name } = parseNamespacedName(rawName)
+    const data = buildModel(name, definition, seederNames, warnings, rawName)
     if (!data) return
+    if (classPath) {
+      // A namespace in the YAML model key reconstructs the group model class.
+      data.group = classPath
+      data.groupClass = classPath
+      data.groupId = `import:${classPath}`
+    }
     const node = {
       id: uid('model'),
       type: 'model',
@@ -670,7 +678,8 @@ export function importDraft(content) {
       data,
     }
     nodes.push(node)
-    modelsById.set(name.toLowerCase(), node.id)
+    modelsById.set(rawName.toLowerCase(), node.id)
+    if (!modelsById.has(name.toLowerCase())) modelsById.set(name.toLowerCase(), node.id)
   })
 
   controllerEntries.forEach(([name, definition], index) => {
@@ -699,7 +708,7 @@ export function importDraft(content) {
   if (layout?.error) warnings.push(layout.error)
 
   return {
-    nodes: applyLayout(nodes, layout?.positions),
+    nodes: applyLayout(nodes, layout?.positions, layout?.groups),
     warnings,
     projectName: projectName ? upperFirst(projectName) : null,
   }
