@@ -86,8 +86,10 @@ import {
   CodeIcon,
   CopyIcon,
   DownloadIcon,
+  HandIcon,
   InfoIcon,
   LogoIcon,
+  PointerIcon,
   RedoIcon,
   SaveIcon,
   ShareIcon,
@@ -128,6 +130,7 @@ function Studio() {
   const [nodes, setNodes, onNodesChange] = useNodesState(initial.nodes)
   const [projectName, setProjectName] = useState(initial.projectName)
   const [panelTab, setPanelTab] = useState('inspector')
+  const [canvasMode, setCanvasMode] = useState('pointer')
   const [selectedEdgeId, setSelectedEdgeId] = useState(null)
   const [copied, setCopied] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -173,6 +176,18 @@ function Studio() {
     [currentGroup, nodes],
   )
   const flowNodes = useMemo(() => buildGroupFlowNodes(visibleNodes), [visibleNodes])
+  // Group (subflow) nodes opt into dragging individually, which overrides the
+  // global `nodesDraggable` flag. In hand mode they must stay passive so a drag
+  // that starts on the group background pans the canvas instead.
+  const canvasNodes = useMemo(
+    () =>
+      canvasMode === 'hand'
+        ? flowNodes.map((node) =>
+            node.type === 'visualGroup' ? { ...node, draggable: false } : node,
+          )
+        : flowNodes,
+    [canvasMode, flowNodes],
+  )
   const edges = useMemo(
     () => buildEdges(visibleNodes, selectedEdgeId),
     [selectedEdgeId, visibleNodes],
@@ -1009,6 +1024,15 @@ function Studio() {
         return
       }
 
+      if (!modifier && key === 'h') {
+        setCanvasMode('hand')
+        return
+      }
+      if (!modifier && key === 'v') {
+        setCanvasMode('pointer')
+        return
+      }
+
       if (event.key === 'Escape' && currentGroup) {
         event.preventDefault()
         exitGroup()
@@ -1190,7 +1214,7 @@ function Studio() {
         />
 
         <main
-          className="canvas"
+          className={`canvas${canvasMode === 'hand' ? ' is-hand-mode' : ''}`}
           ref={canvasRef}
           onPointerMove={(event) => {
             if (!collab.role) return
@@ -1228,7 +1252,7 @@ function Studio() {
           )}
 
           <ReactFlow
-            nodes={flowNodes}
+            nodes={canvasNodes}
             edges={edges}
             onNodesChange={handleNodesChange}
             onNodesDelete={handleNodesDelete}
@@ -1236,25 +1260,33 @@ function Studio() {
             onEdgesDelete={handleEdgesDelete}
             onConnect={handleConnect}
             onNodeClick={() => {
+              if (canvasMode !== 'pointer') return
               setPanelTab('inspector')
               setSelectedEdgeId(null)
             }}
             onNodeDoubleClick={(_, node) => {
+              if (canvasMode !== 'pointer') return
               const group = groupNameOf(node)
               if (group) enterGroup(group)
             }}
-            onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
+            onEdgeClick={(_, edge) => {
+              if (canvasMode !== 'pointer') return
+              setSelectedEdgeId(edge.id)
+            }}
             onPaneClick={() => setSelectedEdgeId(null)}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             isValidConnection={isValidConnection}
+            nodesDraggable={canvasMode === 'pointer'}
+            nodesConnectable={canvasMode === 'pointer'}
+            elementsSelectable={canvasMode === 'pointer'}
             fitView
             fitViewOptions={{ padding: 0.22 }}
             minZoom={0.2}
             maxZoom={1.7}
             snapToGrid
             snapGrid={[16, 16]}
-            deleteKeyCode={['Backspace', 'Delete']}
+            deleteKeyCode={canvasMode === 'pointer' ? ['Backspace', 'Delete'] : null}
             multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
             defaultEdgeOptions={{ type: 'floating' }}
             onlyRenderVisibleElements
@@ -1278,6 +1310,29 @@ function Studio() {
             <RemoteCursors cursors={collab.cursors} />
             <AgentPresenceOverlay agents={collab.agents} nodes={visibleNodes} />
           </ReactFlow>
+
+          <div className="canvas-tools" role="toolbar" aria-label="Canvas tools">
+            <button
+              type="button"
+              className={`canvas-tool${canvasMode === 'pointer' ? ' is-active' : ''}`}
+              onClick={() => setCanvasMode('pointer')}
+              aria-pressed={canvasMode === 'pointer'}
+              title="Pointer — select and move nodes (V)"
+              aria-label="Pointer tool: select and move nodes"
+            >
+              <PointerIcon size={16} />
+            </button>
+            <button
+              type="button"
+              className={`canvas-tool${canvasMode === 'hand' ? ' is-active' : ''}`}
+              onClick={() => setCanvasMode('hand')}
+              aria-pressed={canvasMode === 'hand'}
+              title="Hand — pan the canvas without editing (H)"
+              aria-label="Hand tool: pan the canvas without editing"
+            >
+              <HandIcon size={16} />
+            </button>
+          </div>
 
           {currentGroup && (
             <GroupBar

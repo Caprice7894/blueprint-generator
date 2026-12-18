@@ -118,3 +118,60 @@ export function mergeWorkspace(current, base, incoming) {
         : String(current?.projectName ?? ''),
   }
 }
+
+/**
+ * Guest-side reconciliation for a snapshot received from the host.
+ *
+ * `base` is the last host snapshot the guest acknowledged, `local` is the
+ * guest's current (possibly ahead) canvas and `incoming` is the new host
+ * snapshot. Local edits that the host has not acknowledged yet are merged on
+ * top of the host snapshot instead of being overwritten, so typing quickly
+ * while a sync round-trip is in flight no longer reverts characters.
+ */
+export function reconcileGuestWorkspace({ local, base, incoming }) {
+  const localWorkspace = canonicalWorkspace(local?.nodes, local?.projectName)
+  const incomingWorkspace = canonicalWorkspace(incoming?.nodes, incoming?.projectName)
+  const localSignature = workspaceSignature(localWorkspace)
+  const incomingSignature = workspaceSignature(incomingWorkspace)
+
+  if (!base) {
+    return {
+      workspace: incomingWorkspace,
+      changed: localSignature !== incomingSignature,
+      pendingLocal: false,
+    }
+  }
+
+  const baseWorkspace = canonicalWorkspace(base.nodes, base.projectName)
+  const baseSignature = workspaceSignature(baseWorkspace)
+
+  // The host only echoed the snapshot we already acknowledged: keep any newer
+  // local edits (and their pending debounce timer) untouched.
+  if (incomingSignature === baseSignature) {
+    return {
+      workspace: localWorkspace,
+      changed: false,
+      pendingLocal: localSignature !== incomingSignature,
+    }
+  }
+
+  // No pending local edits: the host snapshot wins outright.
+  if (localSignature === baseSignature) {
+    return {
+      workspace: incomingWorkspace,
+      changed: localSignature !== incomingSignature,
+      pendingLocal: false,
+    }
+  }
+
+  // Both sides changed: apply local changes relative to `base` on top of the
+  // host snapshot, so pending local edits win on conflicting nodes.
+  const merged = mergeWorkspace(incomingWorkspace, baseWorkspace, localWorkspace)
+  const mergedWorkspace = canonicalWorkspace(merged.nodes, merged.projectName)
+  const mergedSignature = workspaceSignature(mergedWorkspace)
+  return {
+    workspace: mergedWorkspace,
+    changed: mergedSignature !== localSignature,
+    pendingLocal: mergedSignature !== incomingSignature,
+  }
+}

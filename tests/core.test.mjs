@@ -14,6 +14,7 @@ try {
   const importer = await server.ssrLoadModule('/src/blueprint/importer.js')
   const generator = await server.ssrLoadModule('/src/blueprint/generator.js')
   const mcp = await server.ssrLoadModule('/src/ai/mcp.js')
+  const collabWorkspace = await server.ssrLoadModule('/src/collab/workspace.js')
 
   assert.equal(groups.fallbackGroupClass('Billing Invoices'), 'Billing_Invoices')
   assert.equal(
@@ -153,6 +154,37 @@ controllers:
       }),
     /does not exist|not in the open group/,
   )
+
+  // Guest sync must keep local typing that has not been acknowledged yet.
+  const modelNode = (name) => ({
+    id: 'model-a',
+    type: 'model',
+    position: { x: 0, y: 0 },
+    data: { name, columns: [], relationships: [] },
+  })
+  const guestBase = { nodes: [modelNode('Post')], projectName: 'Blog' }
+  const guestLocal = { nodes: [modelNode('PostTyping')], projectName: 'Blog' }
+  const hostEcho = { nodes: [modelNode('Post')], projectName: 'Blog' }
+  const echoed = collabWorkspace.reconcileGuestWorkspace({
+    local: guestLocal,
+    base: guestBase,
+    incoming: hostEcho,
+  })
+  assert.equal(echoed.changed, false)
+  assert.equal(echoed.pendingLocal, true)
+  assert.equal(echoed.workspace.nodes[0].data.name, 'PostTyping')
+
+  const hostChanged = collabWorkspace.reconcileGuestWorkspace({
+    local: guestLocal,
+    base: guestBase,
+    incoming: {
+      nodes: [modelNode('Post'), { ...modelNode('User'), id: 'model-b' }],
+      projectName: 'Blog',
+    },
+  })
+  assert.equal(hostChanged.changed, true)
+  assert.equal(hostChanged.workspace.nodes[0].data.name, 'PostTyping')
+  assert.equal(hostChanged.workspace.nodes[1].id, 'model-b')
 
   console.log('core helper tests passed')
 } finally {

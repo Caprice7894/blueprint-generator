@@ -2126,6 +2126,59 @@ details[open] .summary-chevron {
 
 /* ── React Flow chrome ─────────────────────────────────────────────────── */
 
+.canvas-tools {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(10, 16, 27, 0.9);
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+  backdrop-filter: blur(10px);
+}
+
+.canvas-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.canvas-tool:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.canvas-tool.is-active {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+}
+
+.canvas.is-hand-mode .react-flow__pane {
+  cursor: grab;
+}
+
+.canvas.is-hand-mode .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+.canvas.is-hand-mode .react-flow__node {
+  cursor: grab;
+}
+
 .react-flow__controls {
   overflow: hidden;
   border: 1px solid var(--border);

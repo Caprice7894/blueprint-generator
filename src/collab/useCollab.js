@@ -7,7 +7,11 @@ import {
   startLanHost,
   stopLanHost,
 } from './lan'
-import { canonicalWorkspace, workspaceSignature } from './workspace'
+import {
+  canonicalWorkspace,
+  reconcileGuestWorkspace,
+  workspaceSignature,
+} from './workspace'
 import { uid } from '../blueprint/utils'
 import { deriveAiToken } from '../ai/token'
 
@@ -114,6 +118,7 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
   const guestRef = useRef(null)
   const guestOpenRef = useRef(false)
   const guestInitializedRef = useRef(false)
+  const guestBaseRef = useRef(null)
   const lastAppliedRef = useRef('')
   const lastHostSentRef = useRef('')
   const stateTimerRef = useRef(null)
@@ -199,6 +204,7 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
     guestOpenRef.current = false
     guestInitializedRef.current = false
     teardownLan()
+    guestBaseRef.current = null
     lastAppliedRef.current = ''
     lastHostSentRef.current = ''
     roleRef.current = null
@@ -659,16 +665,30 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
       }
 
       if (message.type === 'state' && message.workspace) {
-        const workspace = canonicalWorkspace(
+        const incoming = canonicalWorkspace(
           message.workspace.nodes,
           message.workspace.projectName,
         )
-        // Cancel any local proposal queued against the pre-sync canvas.
-        clearStateTimer()
-        lastAppliedRef.current = workspaceSignature(workspace)
+        const wasInitialized = guestInitializedRef.current
+        const result = reconcileGuestWorkspace({
+          local: {
+            nodes: nodesRef.current,
+            projectName: projectNameRef.current,
+          },
+          base: guestBaseRef.current,
+          incoming,
+        })
         guestInitializedRef.current = true
+        guestBaseRef.current = incoming
+        lastAppliedRef.current = workspaceSignature(incoming)
         setStatus('connected')
-        onRemoteRef.current({ mode: 'replace', workspace })
+        // Only the initial handshake replaces the canvas outright; later
+        // host updates are merged so unsent local keystrokes survive.
+        if (!wasInitialized) clearStateTimer()
+        if (result.changed) {
+          onRemoteRef.current({ mode: 'replace', workspace: result.workspace })
+        }
+        if (result.pendingLocal) scheduleState()
         bumpConnection()
         return
       }
@@ -708,7 +728,14 @@ export function useCollab({ nodes, projectName, onRemoteWorkspace }) {
         setError('The host ended the session.')
       }
     },
-    [applyAgentPresence, bumpConnection, clearStateTimer, resetSession, upsertCursor],
+    [
+      applyAgentPresence,
+      bumpConnection,
+      clearStateTimer,
+      resetSession,
+      scheduleState,
+      upsertCursor,
+    ],
   )
 
   const bindGuestChannel = useCallback(
