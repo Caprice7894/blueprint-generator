@@ -2,7 +2,7 @@
 
 A visual editor for [Laravel Blueprint](https://blueprint.laravelshift.com/) `draft.yaml` files. Drag models and controllers onto a canvas, edit columns, relationships, resource actions and statements in the inspector, then copy the generated YAML straight into your Laravel project.
 
-Blueprint Studio ships as a **Tauri v2 desktop app** and still builds as a static web app. The desktop build uses native file dialogs and writes directly to the file you opened; the web build keeps the Chromium File System Access workflow and falls back to upload/download elsewhere.
+Blueprint Studio ships as a **Tauri v2 desktop app** and also builds as a static web app. A native **GPUI** application is being added in stages; the existing React web app remains available for collaborators who prefer a browser or cannot run GPUI.
 
 The DSL reference that drives the generator lives in [`AI_DOCUMENTATION.md`](./AI_DOCUMENTATION.md).
 
@@ -32,6 +32,19 @@ npm run tauri:build   # installers and bundles
 ```
 
 `tauri:build` writes the platform bundles to `src-tauri/target/release/bundle`. On Windows that is an NSIS `.exe` and an MSI, and the WebView2 bootstrapper is included by default.
+
+### Native GPUI app (staged migration)
+
+The first GPUI stage provides a native graph canvas for Blueprint models and controllers, with draggable nodes, pannable/zoomable navigation, connectable relationship handles, scrollable group and inspector panels, structured column editing (type, attributes, defaults and modifiers), selectable relationship types and targets, YAML import/export (including layout metadata), and local workspace autosave. Existing unknown column clauses are preserved when editing structured values. The canvas is implemented against the project's pinned GPUI version so graph movements and connections update the same workspace model. It uses native file dialogs and is separate from the Tauri target, so the web and Tauri builds continue to work:
+
+```bash
+npm run gpui:dev
+npm run gpui:build
+```
+
+The GPUI build uses the same Rust toolchain. On Linux it also needs GTK3 development libraries for native file dialogs and GPUI's X11/Wayland graphics prerequisites. On Debian/Ubuntu, install the X11 keyboard development library with `sudo apt install libxkbcommon-x11-dev` (this also installs `libxcb-xkb-dev`); other distributions need the equivalent development package. `gpui:build` writes `gpui-app/target/release/blueprint-studio-gpui`.
+
+Advanced controller editing, AI/MCP, collaboration and undo/redo have not yet been migrated to GPUI; use the React web/Tauri app for those features. The GPUI binary is built separately from the Tauri installers.
 
 ### Web app (Vite)
 
@@ -225,6 +238,9 @@ src/
   platform.js      Tauri detection, native confirm and clipboard helpers
   App.jsx          Canvas, state, persistence, collaboration and top bar
   App.css          Studio theme and React Flow overrides
+gpui-app/          Separate native GPUI target, staged alongside the web app
+  src/lib.rs       Graph model, grouping, relationship links and YAML interchange
+  src/main.rs      GPUI interface, native file dialogs and local autosave
 
 src-tauri/         Tauri v2 shell
   src/lib.rs       Native file dialogs, reads/writes and confirm command
